@@ -9,6 +9,7 @@ from qdrant_client import QdrantClient
 from qdrant_client.http.models import Distance, PayloadSchemaType, VectorParams, TextIndexParams, TokenizerType, PointStruct
 
 from indexer.config import QDRANT_HOST, QDRANT_PORT, COLLECTION_NAME, DATA_DIR, QDRANT_API_KEY, NEURAL_ENCODER
+from indexer.live import new_collection_name, publish
 
 BATCH_SIZE = 256
 
@@ -40,11 +41,10 @@ if __name__ == '__main__':
     qdrant_client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT, api_key=QDRANT_API_KEY,
                                  prefer_grpc=True)
 
-    if qdrant_client.collection_exists(COLLECTION_NAME):
-        qdrant_client.delete_collection(COLLECTION_NAME)
+    collection = new_collection_name(COLLECTION_NAME)
 
     qdrant_client.create_collection(
-        collection_name=COLLECTION_NAME,
+        collection_name=collection,
         vectors_config=VectorParams(
             size=encoder.embedding_size,
             distance=Distance.COSINE
@@ -61,28 +61,28 @@ if __name__ == '__main__':
     )
 
     index_response = qdrant_client.create_payload_index(
-        collection_name=COLLECTION_NAME,
+        collection_name=collection,
         field_name='sections',
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True
     )
 
     tags_index_response = qdrant_client.create_payload_index(
-        collection_name=COLLECTION_NAME,
+        collection_name=collection,
         field_name='tag',
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True
     )
 
     partition_index_response = qdrant_client.create_payload_index(
-        collection_name=COLLECTION_NAME,
+        collection_name=collection,
         field_name='partition',
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True
     )
 
     text_index_response = qdrant_client.create_payload_index(
-        collection_name=COLLECTION_NAME,
+        collection_name=collection,
         field_name='text',
         field_schema=TextIndexParams(
             type="text",
@@ -99,8 +99,11 @@ if __name__ == '__main__':
             yield PointStruct(id=i, vector=vector, payload=payload)
 
     qdrant_client.upload_points(
-        collection_name=COLLECTION_NAME,
+        collection_name=collection,
         points=make_points(vectors, payloads),
         batch_size=BATCH_SIZE,
-        parallel=2
+        parallel=2,
+        wait=True,
     )
+
+    publish(qdrant_client, COLLECTION_NAME, collection)
