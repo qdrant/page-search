@@ -31,9 +31,24 @@ def read_sentence_records(filename: str) -> Iterable[dict]:
             }
 
 
+# Put between the page title, the headings and the text in the embedded text.
+CONTEXT_SEPARATOR = " › "
+
+
+def context_prefix(record: dict) -> str:
+    """The page title and headings above the text, such as `Page title › Heading › `."""
+    titles = [title.strip() for title in record.get('titles') or [] if title and title.strip()]
+    return CONTEXT_SEPARATOR.join(titles) + CONTEXT_SEPARATOR if titles else ""
+
+
 def read_text_records(filename: str, reader=read_records) -> Iterable[str]:
+    """The text to embed for each record: its text, after its page title and headings.
+
+    A sentence alone often doesn't say what page it's on: many pages have a
+    heading such as "Search" or "API". The stored payload keeps the plain text.
+    """
     for record in reader(filename):
-        yield record['text']
+        yield context_prefix(record) + record['text']
 
 
 if __name__ == '__main__':
