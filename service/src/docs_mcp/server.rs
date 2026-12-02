@@ -1061,6 +1061,8 @@ impl DocsServer {
                 &[source.to_string()],
                 &partitions,
                 limit,
+                // search_docs groups by page itself, keeping every match.
+                search::Grouping::None,
             )
             .await
             .map_err(|e| format!("Search is unavailable: {e}"))?,
