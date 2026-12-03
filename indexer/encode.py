@@ -32,11 +32,11 @@ def read_sentence_records(filename: str) -> Iterable[dict]:
 
 
 # Put between the page title, the headings and the text in the embedded text.
-CONTEXT_SEPARATOR = " › "
+CONTEXT_SEPARATOR = " / "
 
 
 def context_prefix(record: dict) -> str:
-    """The page title and headings above the text, such as `Page title › Heading › `."""
+    """The page title and headings above the text, such as `Page title / Heading / `."""
     titles = [title.strip() for title in record.get('titles') or [] if title and title.strip()]
     return CONTEXT_SEPARATOR.join(titles) + CONTEXT_SEPARATOR if titles else ""
 

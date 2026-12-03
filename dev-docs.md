@@ -20,7 +20,7 @@ from the environment or a `.env` file.
 
 Crawl the HTML of qdrant.tech into `data/abstracts.jsonl`, then embed it into
 the `site` collection, one point per sentence. Each sentence is embedded after
-its page title and headings (`Page title › Heading › sentence`); the payload
+its page title and headings (`Page title / Heading / sentence`); the payload
 keeps the sentence alone.
 
 ```
