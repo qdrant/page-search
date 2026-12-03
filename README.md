@@ -16,11 +16,11 @@ It has two parts:
 
 | Collection | Filled by | Used by |
 |---|---|---|
-| `site` (alias `site-live`) | `indexer.crawl`, then `indexer.encode` | `/api/search`, `search_docs` |
+| `site-live` (alias) | `indexer.crawl`, then `indexer.encode` | `/api/search`, `search_docs` |
 | `prefix-cache` | `index_prefix` (once, from `words.txt`) | `/api/search` for short queries |
-| `sections` (alias `sections-live`) | `indexer.sections` | `/md`, `get_page` |
+| `sections-live` (alias) | `indexer.sections` | `/md`, `get_page` |
 | `pages` | `index_pages`, from `/docs-manifest.json` | `list_docs`, page titles and old URLs, suggestions for missing pages |
-| `skills` (alias `skills-live`) | `indexer.skills` | `/skills` |
+| `skills-live` (alias) | `indexer.skills` | `/skills` |
 | `snippet-search` | `indexer.snippets` | `/snippets/search`, `search_snippets` |
 
 The service reads `site`, `sections` and `skills` through `-live` aliases.
