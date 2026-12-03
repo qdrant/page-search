@@ -32,6 +32,7 @@ from indexer.config import (
     SKILLS_COLLECTION_NAME,
     SNIPPET_ENCODER,
 )
+from indexer.live import new_collection_name, publish
 from indexer.retry import TooManyRetriesError, retry
 
 
@@ -175,11 +176,10 @@ def main():
         timeout=30,
     )
 
-    if retry(qdrant_client.collection_exists, 10)(SKILLS_COLLECTION_NAME):
-        retry(qdrant_client.delete_collection, 10)(SKILLS_COLLECTION_NAME)
+    collection = new_collection_name(SKILLS_COLLECTION_NAME)
 
     retry(qdrant_client.create_collection, 10)(
-        collection_name=SKILLS_COLLECTION_NAME,
+        collection_name=collection,
         vectors_config={
             "dense": VectorParams(
                 size=qdrant_client.get_embedding_size(SNIPPET_ENCODER),
@@ -190,7 +190,7 @@ def main():
     )
 
     retry(qdrant_client.create_payload_index, 10)(
-        collection_name=SKILLS_COLLECTION_NAME,
+        collection_name=collection,
         field_name="description",
         field_schema=TextIndexParams(
             type=TextIndexType.TEXT,
@@ -203,7 +203,7 @@ def main():
     )
 
     retry(qdrant_client.create_payload_index, 10)(
-        collection_name=SKILLS_COLLECTION_NAME,
+        collection_name=collection,
         field_name="content",
         field_schema=TextIndexParams(
             type=TextIndexType.TEXT,
@@ -216,28 +216,28 @@ def main():
     )
 
     retry(qdrant_client.create_payload_index, 10)(
-        collection_name=SKILLS_COLLECTION_NAME,
+        collection_name=collection,
         field_name="url",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
     )
 
     retry(qdrant_client.create_payload_index, 10)(
-        collection_name=SKILLS_COLLECTION_NAME,
+        collection_name=collection,
         field_name="name",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
     )
 
     retry(qdrant_client.create_payload_index, 10)(
-        collection_name=SKILLS_COLLECTION_NAME,
+        collection_name=collection,
         field_name="page",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
     )
 
     retry(qdrant_client.create_payload_index, 10)(
-        collection_name=SKILLS_COLLECTION_NAME,
+        collection_name=collection,
         field_name="parent_pages",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
@@ -259,9 +259,11 @@ def main():
                 continue
 
             retry(qdrant_client.upsert, 10)(
-                SKILLS_COLLECTION_NAME,
+                collection,
                 points=[skill.as_point(SNIPPET_ENCODER) for skill in result.skills],
             )
+
+    retry(publish, 10)(qdrant_client, SKILLS_COLLECTION_NAME, collection)
 
 
 if __name__ == "__main__":

@@ -30,6 +30,9 @@ async fn main() -> std::io::Result<()> {
     let addr: SocketAddr = uri.parse().expect("malformed URI");
     let qdrant = page_search::qdrant::client_from_env().expect("invalid Qdrant settings");
     qdrant.health_check().await.unwrap();
+    if let Err(e) = page_search::qdrant::ensure_live_aliases(&qdrant).await {
+        log::error!("Can't set up the collection aliases: {e}");
+    }
     let qdrant = Arc::new(qdrant);
     let encoder = QueryEncoder::from_env().expect("invalid QUERY_EMBEDDING");
 

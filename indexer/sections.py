@@ -32,6 +32,7 @@ from indexer.config import (
     QDRANT_PORT,
     SECTION_COLLECTION_NAME,
 )
+from indexer.live import new_collection_name, publish
 
 
 def slugify_heading(title: str) -> str:
@@ -196,11 +197,10 @@ def main():
         local_inference_batch_size=32,
     )
 
-    if qdrant_client.collection_exists(SECTION_COLLECTION_NAME):
-        qdrant_client.delete_collection(SECTION_COLLECTION_NAME)
+    collection = new_collection_name(SECTION_COLLECTION_NAME)
 
     qdrant_client.create_collection(
-        collection_name=SECTION_COLLECTION_NAME,
+        collection_name=collection,
         vectors_config=VectorParams(
             size=qdrant_client.get_embedding_size(NEURAL_ENCODER),
             distance=Distance.COSINE,
@@ -208,7 +208,7 @@ def main():
     )
 
     qdrant_client.create_payload_index(
-        collection_name=SECTION_COLLECTION_NAME,
+        collection_name=collection,
         field_name="title",
         field_schema=TextIndexParams(
             type=TextIndexType.TEXT,
@@ -221,35 +221,35 @@ def main():
     )
 
     qdrant_client.create_payload_index(
-        collection_name=SECTION_COLLECTION_NAME,
+        collection_name=collection,
         field_name="url",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
     )
 
     qdrant_client.create_payload_index(
-        collection_name=SECTION_COLLECTION_NAME,
+        collection_name=collection,
         field_name="page",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
     )
 
     qdrant_client.create_payload_index(
-        collection_name=SECTION_COLLECTION_NAME,
+        collection_name=collection,
         field_name="slug",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
     )
 
     qdrant_client.create_payload_index(
-        collection_name=SECTION_COLLECTION_NAME,
+        collection_name=collection,
         field_name="parent_sections",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
     )
 
     qdrant_client.create_payload_index(
-        collection_name=SECTION_COLLECTION_NAME,
+        collection_name=collection,
         field_name="parent_pages",
         field_schema=PayloadSchemaType.KEYWORD,
         wait=True,
@@ -257,7 +257,7 @@ def main():
 
     # /md lists the sections of a page in order with order_by on line.
     qdrant_client.create_payload_index(
-        collection_name=SECTION_COLLECTION_NAME,
+        collection_name=collection,
         field_name="line",
         field_schema=PayloadSchemaType.INTEGER,
         wait=True,
@@ -277,11 +277,13 @@ def main():
                 continue
 
             qdrant_client.upsert(
-                SECTION_COLLECTION_NAME,
+                collection,
                 points=[
                     section.as_point(NEURAL_ENCODER) for section in result.sections
                 ],
             )
+
+    publish(qdrant_client, SECTION_COLLECTION_NAME, collection)
 
 
 if __name__ == "__main__":

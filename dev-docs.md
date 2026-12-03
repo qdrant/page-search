@@ -44,6 +44,23 @@ Read skills.qdrant.tech into the `skills` collection:
 poetry run python -m indexer.skills
 ```
 
+### Rebuilding without downtime
+
+`indexer.encode`, `indexer.sections` and `indexer.skills` don't rebuild their
+collection in place. Each run (see `indexer/live.py`):
+
+1. Builds a new collection named after the time, such as `site_20261202T235012`.
+2. Checks it: if it's empty, or has fewer than 80% of the points of the live
+   collection, the run fails and the alias stays where it was.
+3. Points the `-live` alias (`site-live`, `sections-live`, `skills-live`) at it,
+   in one atomic request. The service only reads the aliases.
+4. Deletes older versions, keeping the one the alias pointed at until now.
+   To roll back, point the alias at it again.
+
+The collections named `site`, `sections` and `skills` themselves are what the
+service read before the aliases. The service points a missing alias at them
+when it starts, and the indexers never delete them.
+
 ### Snippets
 
 Read the code examples of every page into the `snippet-search` collection.
