@@ -19,7 +19,9 @@ from the environment or a `.env` file.
 ### Site
 
 Crawl the HTML of qdrant.tech into `data/abstracts.jsonl`, then embed it into
-the `site` collection:
+the `site` collection, one point per sentence. Each sentence is embedded after
+its page title and headings (`Page title / Heading / sentence`); the payload
+keeps the sentence alone.
 
 ```
 poetry run python -m indexer.crawl
