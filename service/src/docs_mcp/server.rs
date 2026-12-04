@@ -1058,8 +1058,8 @@ impl DocsServer {
                 client,
                 encoder,
                 query,
-                &[source.to_string()],
-                search::Partitions::Only(&partitions),
+                search::Scope::Only(&[source.to_string()]),
+                search::Scope::Only(&partitions),
                 limit,
                 // search_docs groups by page itself, keeping every match.
                 search::Grouping::None,
