@@ -59,9 +59,7 @@ collection in place. Each run (see `indexer/live.py`):
 4. Deletes older versions, keeping the one the alias pointed at until now.
    To roll back, point the alias at it again.
 
-The collections named `site`, `sections` and `skills` themselves are what the
-service read before the aliases. The service points a missing alias at them
-when it starts, and the indexers never delete them.
+On a new Qdrant instance, the first run of each indexer creates its alias.
 
 ### Snippets
 

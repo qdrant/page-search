@@ -67,16 +67,13 @@ def publish(client: QdrantClient, base: str, collection: str) -> None:
     """
     alias = live_alias(base)
     live = live_collection(client, base)
-    # Before the first switch, the service may still read the collection
-    # named `base` itself.
-    current = live or (base if client.collection_exists(base) else None)
 
     new_count = client.count(collection, exact=True).count
-    current_count = client.count(current, exact=True).count if current else 0
-    if new_count == 0 or new_count < MIN_SIZE_RATIO * current_count:
+    live_count = client.count(live, exact=True).count if live else 0
+    if new_count == 0 or new_count < MIN_SIZE_RATIO * live_count:
         raise SizeCheckError(
-            f"{collection} has {new_count} points and {current} has "
-            f"{current_count}; leaving {alias} on {current}"
+            f"{collection} has {new_count} points and {live} has "
+            f"{live_count}; leaving {alias} on {live}"
         )
 
     _wait_for_optimization(client, collection)
@@ -94,11 +91,10 @@ def publish(client: QdrantClient, base: str, collection: str) -> None:
         )
     )
     client.update_collection_aliases(change_aliases_operations=operations)
-    logger.info(f"{alias} now points at {collection} ({new_count} points), was {current}")
+    logger.info(f"{alias} now points at {collection} ({new_count} points), was {live}")
 
     # Keep the collection the alias pointed at until now, to roll back to by
-    # pointing the alias back. The collection named `base` itself is kept
-    # too: the service before aliases reads it. Delete it by hand later.
+    # pointing the alias back.
     keep = {collection, live}
     for description in client.get_collections().collections:
         name = description.name
