@@ -1059,7 +1059,7 @@ impl DocsServer {
                 encoder,
                 query,
                 &[source.to_string()],
-                &partitions,
+                search::Partitions::Only(&partitions),
                 limit,
                 // search_docs groups by page itself, keeping every match.
                 search::Grouping::None,

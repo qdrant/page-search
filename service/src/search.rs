@@ -12,8 +12,9 @@ use qdrant_client::qdrant::point_id::PointIdOptions;
 use qdrant_client::qdrant::r#match::MatchValue;
 use qdrant_client::qdrant::value::Kind;
 use qdrant_client::qdrant::{
-    BatchResult, Condition, Filter, LookupLocationBuilder, PointId, QueryBatchPointsBuilder,
-    QueryPoints, QueryPointsBuilder, RecommendInput, ScoredPoint, Value, VectorInput,
+    BatchResult, Condition, Expression, Filter, FormulaBuilder, LookupLocationBuilder, PointId,
+    PrefetchQuery, Query as QdrantQuery, QueryBatchPointsBuilder, QueryPoints, QueryPointsBuilder,
+    RecommendInput, ScoredPoint, Value, VectorInput,
 };
 use qdrant_client::Qdrant;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,21 @@ pub const SEARCH_LIMIT: u64 = 5;
 /// With [`Grouping::ByPage`], each query fetches this many times the limit,
 /// so enough distinct pages are left after dropping repeats.
 const PAGE_FETCH_FACTOR: u64 = 2;
+/// With [`Partitions::Prefer`], added to the score of a result in a preferred
+/// partition. Scores are cosine similarities, so this is a small nudge.
+const PARTITION_BOOST: f32 = 0.1;
+/// With [`Partitions::Prefer`], each query re-ranks this many of its best
+/// matches, then keeps its limit.
+const BOOST_CANDIDATES: u64 = 50;
+
+/// How a search uses the partitions of the current page.
+#[derive(Clone, Copy)]
+pub enum Partitions<'a> {
+    /// Only results in any of these partitions.
+    Only(&'a [String]),
+    /// Results in any partition, ranking those in any of these higher.
+    Prefer(&'a [String]),
+}
 
 /// Whether a page can fill more than one result.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,6 +104,12 @@ fn post_process_response_text(text: &str, query: &str) -> String {
     highlighted_text.to_string()
 }
 
+/// The parameters of `/api/search`.
+///
+/// `partition` is the docs area of the current page, such as
+/// `develop,deploy,cloud,qdrant`. Results in it rank higher, but results in
+/// other partitions still show: filtering on it hid the `ecosystem` and
+/// `learn` pages from the docs.
 #[derive(Deserialize)]
 struct Search {
     q: String,
@@ -205,40 +227,63 @@ fn merge_results(results: Vec<BatchResult>, limit: u64, grouping: Grouping) -> V
     res.into_iter().take(limit as usize).collect()
 }
 
-/// The four filters described above, each narrowed by the section and partition, if any.
-fn priority_filters(
-    query: &str,
-    section_condition: Option<Condition>,
-    partition_condition: Option<Condition>,
-) -> [Vec<Condition>; 4] {
+/// The four filters described above, each narrowed by `conditions`.
+fn priority_filters(query: &str, conditions: &[Condition]) -> [Vec<Condition>; 4] {
     let mut filters = [
         get_title_text_filter(query),
         get_body_text_filter(query),
         get_title_filter(),
         vec![],
     ];
-    for condition in [section_condition, partition_condition]
-        .into_iter()
-        .flatten()
-    {
-        for filter in &mut filters {
-            filter.push(condition.clone());
-        }
+    for filter in &mut filters {
+        filter.extend(conditions.iter().cloned());
     }
     filters
 }
 
+/// `query`, re-ranked so that results matching `preferred` score
+/// [`PARTITION_BOOST`] higher. Without `preferred`, `query` unchanged.
+fn prefer(query: QueryPoints, preferred: Option<&Condition>) -> QueryPoints {
+    let Some(preferred) = preferred else {
+        return query;
+    };
+    let limit = query.limit.unwrap_or(SEARCH_LIMIT);
+    let candidates = PrefetchQuery {
+        query: query.query,
+        filter: query.filter,
+        limit: Some(BOOST_CANDIDATES.max(limit)),
+        lookup_from: query.lookup_from,
+        ..Default::default()
+    };
+    let score = FormulaBuilder::new(Expression::sum_with([
+        Expression::score(),
+        Expression::mult_with([
+            Expression::constant(PARTITION_BOOST),
+            Expression::condition(preferred.clone()),
+        ]),
+    ]));
+    QueryPointsBuilder::new(query.collection_name)
+        .add_prefetch(candidates)
+        .query(QdrantQuery::new_formula(score))
+        .limit(limit)
+        .with_payload(true)
+        .build()
+}
+
 async fn recommend_request(
     client: &Qdrant,
-    section_condition: Option<Condition>,
-    partition_condition: Option<Condition>,
+    conditions: &[Condition],
+    preferred: Option<&Condition>,
     query: &str,
     limit: u64,
     grouping: Grouping,
 ) -> anyhow::Result<Vec<ScoredPoint>> {
-    let queries = priority_filters(query, section_condition, partition_condition)
+    let queries = priority_filters(query, conditions)
         .into_iter()
-        .map(|filter| get_recommend_query(query, filter, grouping.fetch_limit(limit)))
+        .map(|filter| {
+            let recommend = get_recommend_query(query, filter, grouping.fetch_limit(limit));
+            prefer(recommend, preferred)
+        })
         .collect::<Vec<_>>();
 
     match client
@@ -258,16 +303,19 @@ async fn recommend_request(
 
 async fn search_request(
     client: &Qdrant,
-    section_condition: Option<Condition>,
-    partition_condition: Option<Condition>,
+    conditions: &[Condition],
+    preferred: Option<&Condition>,
     query: &str,
     vector: VectorInput,
     limit: u64,
     grouping: Grouping,
 ) -> anyhow::Result<Vec<ScoredPoint>> {
-    let queries = priority_filters(query, section_condition, partition_condition)
+    let queries = priority_filters(query, conditions)
         .into_iter()
-        .map(|filter| get_search_query(vector.clone(), filter, grouping.fetch_limit(limit)))
+        .map(|filter| {
+            let search = get_search_query(vector.clone(), filter, grouping.fetch_limit(limit));
+            prefer(search, preferred)
+        })
         .collect::<Vec<_>>();
 
     let response = client
@@ -280,33 +328,19 @@ async fn search_request(
 async fn search_or_recommend(
     client: &Qdrant,
     encoder: &QueryEncoder,
-    section_condition: Option<Condition>,
-    partition_condition: Option<Condition>,
+    conditions: &[Condition],
+    preferred: Option<&Condition>,
     query: &str,
     do_recommend: bool,
     limit: u64,
     grouping: Grouping,
 ) -> anyhow::Result<Vec<ScoredPoint>> {
     if do_recommend {
-        recommend_request(
-            client,
-            section_condition,
-            partition_condition,
-            query,
-            limit,
-            grouping,
-        )
-        .await
+        recommend_request(client, conditions, preferred, query, limit, grouping).await
     } else {
         let vector = encoder.encode(query).await?;
         search_request(
-            client,
-            section_condition,
-            partition_condition,
-            query,
-            vector,
-            limit,
-            grouping,
+            client, conditions, preferred, query, vector, limit, grouping,
         )
         .await
     }
@@ -318,6 +352,25 @@ fn any_of(key: &str, values: &[String]) -> Option<Condition> {
         [] => None,
         [value] => Some(Condition::matches(key, value.clone())),
         _ => Some(Condition::matches(key, values.to_vec())),
+    }
+}
+
+/// The conditions every result must match, and the condition of the results
+/// to rank higher.
+fn scope(sections: &[String], partitions: Partitions) -> (Vec<Condition>, Option<Condition>) {
+    let section = any_of("sections", sections);
+    match partitions {
+        Partitions::Only(partitions) => (
+            section
+                .into_iter()
+                .chain(any_of("partition", partitions))
+                .collect(),
+            None,
+        ),
+        Partitions::Prefer(partitions) => (
+            section.into_iter().collect(),
+            any_of("partition", partitions),
+        ),
     }
 }
 
@@ -333,19 +386,18 @@ pub fn split_list(value: &str) -> Vec<String> {
 /// Search the site, as `/api/search` does, returning up to `limit` matching
 /// headings and passages; with [`Grouping::ByPage`], at most one per page.
 ///
-/// `sections` and `partitions` narrow the search to any of the given values;
-/// empty slices don't filter.
+/// `sections` narrows the search to any of the given sections, and
+/// `partitions` narrows or re-ranks it; empty slices do neither.
 pub async fn search(
     client: &Qdrant,
     encoder: &QueryEncoder,
     query: &str,
     sections: &[String],
-    partitions: &[String],
+    partitions: Partitions<'_>,
     limit: u64,
     grouping: Grouping,
 ) -> anyhow::Result<Vec<ScoredPoint>> {
-    let section_condition = any_of("sections", sections);
-    let partition_condition = any_of("partition", partitions);
+    let (conditions, preferred) = scope(sections, partitions);
 
     let mut query_stream = vec![];
 
@@ -353,8 +405,8 @@ pub async fn search(
         query_stream.push(search_or_recommend(
             client,
             encoder,
-            section_condition.clone(),
-            partition_condition.clone(),
+            &conditions,
+            preferred.as_ref(),
             query,
             true,
             limit,
@@ -365,8 +417,8 @@ pub async fn search(
     query_stream.push(search_or_recommend(
         client,
         encoder,
-        section_condition.clone(),
-        partition_condition.clone(),
+        &conditions,
+        preferred.as_ref(),
         query,
         false,
         limit,
@@ -408,7 +460,7 @@ pub async fn query_handler(
         &encoder,
         &q,
         &sections,
-        &partitions,
+        Partitions::Prefer(&partitions),
         SEARCH_LIMIT,
         Grouping::ByPage,
     )
@@ -501,5 +553,68 @@ mod tests {
     fn by_page_fetches_more_points_per_query() {
         assert_eq!(Grouping::None.fetch_limit(5), 5);
         assert_eq!(Grouping::ByPage.fetch_limit(5), 10);
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn only_filters_on_partition() {
+        let (sections, partitions) = (strings(&["documentation"]), strings(&["develop"]));
+        let (conditions, preferred) = scope(&sections, Partitions::Only(&partitions));
+        assert_eq!(
+            conditions,
+            [
+                Condition::matches("sections", "documentation".to_string()),
+                Condition::matches("partition", "develop".to_string()),
+            ]
+        );
+        assert_eq!(preferred, None);
+    }
+
+    #[test]
+    fn prefer_ranks_partition_without_filtering() {
+        let (sections, partitions) = (strings(&["documentation"]), strings(&["develop", "deploy"]));
+        let (conditions, preferred) = scope(&sections, Partitions::Prefer(&partitions));
+        assert_eq!(
+            conditions,
+            [Condition::matches("sections", "documentation".to_string())]
+        );
+        assert_eq!(
+            preferred,
+            Some(Condition::matches("partition", partitions.clone()))
+        );
+    }
+
+    #[test]
+    fn prefer_moves_the_filter_into_the_candidates() {
+        let search = get_search_query(vec![0.5, 0.5].into(), get_title_filter(), 10);
+        let preferred = Condition::matches("partition", "develop".to_string());
+        let boosted = prefer(search.clone(), Some(&preferred));
+
+        assert_eq!(boosted.collection_name, SITE_COLLECTION_NAME);
+        assert_eq!(boosted.filter, None);
+        assert_eq!(boosted.limit, Some(10));
+        assert_eq!(boosted.prefetch.len(), 1);
+        assert_eq!(boosted.prefetch[0].filter, search.filter);
+        assert_eq!(boosted.prefetch[0].query, search.query);
+        assert_eq!(boosted.prefetch[0].limit, Some(BOOST_CANDIDATES));
+        assert_eq!(prefer(search.clone(), None), search);
+    }
+
+    #[test]
+    fn search_parameters_include_partition() {
+        let search = actix_web::web::Query::<Search>::from_query(
+            "q=movera&section=documentation&partition=develop,deploy,cloud,qdrant",
+        )
+        .unwrap()
+        .into_inner();
+        assert_eq!(search.q, "movera");
+        assert_eq!(search.section, "documentation");
+        assert_eq!(
+            search.partition.as_deref(),
+            Some("develop,deploy,cloud,qdrant")
+        );
     }
 }
