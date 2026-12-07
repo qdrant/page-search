@@ -27,19 +27,21 @@ pub const SEARCH_LIMIT: u64 = 5;
 /// With [`Grouping::ByPage`], each query fetches this many times the limit,
 /// so enough distinct pages are left after dropping repeats.
 const PAGE_FETCH_FACTOR: u64 = 2;
-/// With [`Partitions::Prefer`], added to the score of a result in a preferred
-/// partition. Scores are cosine similarities, so this is a small nudge.
+/// With [`Scope::Prefer`] partitions, added to the score of a result in one
+/// of them. Scores are cosine similarities, so this is a small nudge.
 const PARTITION_BOOST: f32 = 0.1;
-/// With [`Partitions::Prefer`], each query re-ranks this many of its best
+/// With [`Scope::Prefer`] sections, added to the score of a result in one of them.
+const SECTION_BOOST: f32 = 0.2;
+/// With [`Scope::Prefer`], each query re-ranks this many of its best
 /// matches, then keeps its limit.
 const BOOST_CANDIDATES: u64 = 50;
 
-/// How a search uses the partitions of the current page.
-#[derive(Clone, Copy)]
-pub enum Partitions<'a> {
-    /// Only results in any of these partitions.
+/// How a search uses the sections or partitions of the current page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scope<'a> {
+    /// Only results in any of these.
     Only(&'a [String]),
-    /// Results in any partition, ranking those in any of these higher.
+    /// Results anywhere, ranking those in any of these higher.
     Prefer(&'a [String]),
 }
 
@@ -105,6 +107,10 @@ fn post_process_response_text(text: &str, query: &str) -> String {
 }
 
 /// The parameters of `/api/search`.
+///
+/// `section` is the section of the current page, such as `documentation` or
+/// `blog`. On docs pages, results come only from the docs; elsewhere, results
+/// in the section rank higher, but results from other sections still show.
 ///
 /// `partition` is the docs area of the current page, such as
 /// `develop,deploy,cloud,qdrant`. Results in it rank higher, but results in
@@ -241,12 +247,12 @@ fn priority_filters(query: &str, conditions: &[Condition]) -> [Vec<Condition>; 4
     filters
 }
 
-/// `query`, re-ranked so that results matching `preferred` score
-/// [`PARTITION_BOOST`] higher. Without `preferred`, `query` unchanged.
-fn prefer(query: QueryPoints, preferred: Option<&Condition>) -> QueryPoints {
-    let Some(preferred) = preferred else {
+/// `query`, re-ranked so that results matching each condition in `boosts`
+/// score its boost higher. Without boosts, `query` unchanged.
+fn prefer(query: QueryPoints, boosts: &[(Condition, f32)]) -> QueryPoints {
+    if boosts.is_empty() {
         return query;
-    };
+    }
     let limit = query.limit.unwrap_or(SEARCH_LIMIT);
     let candidates = PrefetchQuery {
         query: query.query,
@@ -255,13 +261,15 @@ fn prefer(query: QueryPoints, preferred: Option<&Condition>) -> QueryPoints {
         lookup_from: query.lookup_from,
         ..Default::default()
     };
-    let score = FormulaBuilder::new(Expression::sum_with([
-        Expression::score(),
+    let terms = boosts.iter().map(|(condition, boost)| {
         Expression::mult_with([
-            Expression::constant(PARTITION_BOOST),
-            Expression::condition(preferred.clone()),
-        ]),
-    ]));
+            Expression::constant(*boost),
+            Expression::condition(condition.clone()),
+        ])
+    });
+    let score = FormulaBuilder::new(Expression::sum_with(
+        std::iter::once(Expression::score()).chain(terms),
+    ));
     QueryPointsBuilder::new(query.collection_name)
         .add_prefetch(candidates)
         .query(QdrantQuery::new_formula(score))
@@ -273,7 +281,7 @@ fn prefer(query: QueryPoints, preferred: Option<&Condition>) -> QueryPoints {
 async fn recommend_request(
     client: &Qdrant,
     conditions: &[Condition],
-    preferred: Option<&Condition>,
+    boosts: &[(Condition, f32)],
     query: &str,
     limit: u64,
     grouping: Grouping,
@@ -282,7 +290,7 @@ async fn recommend_request(
         .into_iter()
         .map(|filter| {
             let recommend = get_recommend_query(query, filter, grouping.fetch_limit(limit));
-            prefer(recommend, preferred)
+            prefer(recommend, boosts)
         })
         .collect::<Vec<_>>();
 
@@ -304,7 +312,7 @@ async fn recommend_request(
 async fn search_request(
     client: &Qdrant,
     conditions: &[Condition],
-    preferred: Option<&Condition>,
+    boosts: &[(Condition, f32)],
     query: &str,
     vector: VectorInput,
     limit: u64,
@@ -314,7 +322,7 @@ async fn search_request(
         .into_iter()
         .map(|filter| {
             let search = get_search_query(vector.clone(), filter, grouping.fetch_limit(limit));
-            prefer(search, preferred)
+            prefer(search, boosts)
         })
         .collect::<Vec<_>>();
 
@@ -329,20 +337,17 @@ async fn search_or_recommend(
     client: &Qdrant,
     encoder: &QueryEncoder,
     conditions: &[Condition],
-    preferred: Option<&Condition>,
+    boosts: &[(Condition, f32)],
     query: &str,
     do_recommend: bool,
     limit: u64,
     grouping: Grouping,
 ) -> anyhow::Result<Vec<ScoredPoint>> {
     if do_recommend {
-        recommend_request(client, conditions, preferred, query, limit, grouping).await
+        recommend_request(client, conditions, boosts, query, limit, grouping).await
     } else {
         let vector = encoder.encode(query).await?;
-        search_request(
-            client, conditions, preferred, query, vector, limit, grouping,
-        )
-        .await
+        search_request(client, conditions, boosts, query, vector, limit, grouping).await
     }
 }
 
@@ -355,22 +360,32 @@ fn any_of(key: &str, values: &[String]) -> Option<Condition> {
     }
 }
 
-/// The conditions every result must match, and the condition of the results
-/// to rank higher.
-fn scope(sections: &[String], partitions: Partitions) -> (Vec<Condition>, Option<Condition>) {
-    let section = any_of("sections", sections);
-    match partitions {
-        Partitions::Only(partitions) => (
-            section
-                .into_iter()
-                .chain(any_of("partition", partitions))
-                .collect(),
-            None,
-        ),
-        Partitions::Prefer(partitions) => (
-            section.into_iter().collect(),
-            any_of("partition", partitions),
-        ),
+/// The conditions every result must match, and the conditions of the
+/// results to rank higher, with their boosts.
+fn scope(sections: Scope, partitions: Scope) -> (Vec<Condition>, Vec<(Condition, f32)>) {
+    let mut conditions = vec![];
+    let mut boosts = vec![];
+    for (key, scope, boost) in [
+        ("sections", sections, SECTION_BOOST),
+        ("partition", partitions, PARTITION_BOOST),
+    ] {
+        match scope {
+            Scope::Only(values) => conditions.extend(any_of(key, values)),
+            Scope::Prefer(values) => boosts.extend(any_of(key, values).map(|c| (c, boost))),
+        }
+    }
+    (conditions, boosts)
+}
+
+/// How `/api/search` uses the sections of the current page. On docs pages,
+/// course lessons on the same concepts would push out the reference pages,
+/// so the docs keep their filter. Elsewhere, such as the course or the blog,
+/// the answer is often in the docs, so the sections only rank higher.
+fn section_scope(sections: &[String]) -> Scope<'_> {
+    if sections == ["documentation"] {
+        Scope::Only(sections)
+    } else {
+        Scope::Prefer(sections)
     }
 }
 
@@ -386,18 +401,18 @@ pub fn split_list(value: &str) -> Vec<String> {
 /// Search the site, as `/api/search` does, returning up to `limit` matching
 /// headings and passages; with [`Grouping::ByPage`], at most one per page.
 ///
-/// `sections` narrows the search to any of the given sections, and
-/// `partitions` narrows or re-ranks it; empty slices do neither.
+/// `sections` and `partitions` each narrow or re-rank the search; empty
+/// slices do neither.
 pub async fn search(
     client: &Qdrant,
     encoder: &QueryEncoder,
     query: &str,
-    sections: &[String],
-    partitions: Partitions<'_>,
+    sections: Scope<'_>,
+    partitions: Scope<'_>,
     limit: u64,
     grouping: Grouping,
 ) -> anyhow::Result<Vec<ScoredPoint>> {
-    let (conditions, preferred) = scope(sections, partitions);
+    let (conditions, boosts) = scope(sections, partitions);
 
     let mut query_stream = vec![];
 
@@ -406,7 +421,7 @@ pub async fn search(
             client,
             encoder,
             &conditions,
-            preferred.as_ref(),
+            &boosts,
             query,
             true,
             limit,
@@ -418,7 +433,7 @@ pub async fn search(
         client,
         encoder,
         &conditions,
-        preferred.as_ref(),
+        &boosts,
         query,
         false,
         limit,
@@ -454,13 +469,12 @@ pub async fn query_handler(
 
     let sections = split_list(&section);
     let partitions = partition.as_deref().map(split_list).unwrap_or_default();
-
     let points = match self::search(
         context.get_ref(),
         &encoder,
         &q,
-        &sections,
-        Partitions::Prefer(&partitions),
+        section_scope(&sections),
+        Scope::Prefer(&partitions),
         SEARCH_LIMIT,
         Grouping::ByPage,
     )
@@ -562,7 +576,7 @@ mod tests {
     #[test]
     fn only_filters_on_partition() {
         let (sections, partitions) = (strings(&["documentation"]), strings(&["develop"]));
-        let (conditions, preferred) = scope(&sections, Partitions::Only(&partitions));
+        let (conditions, boosts) = scope(Scope::Only(&sections), Scope::Only(&partitions));
         assert_eq!(
             conditions,
             [
@@ -570,20 +584,23 @@ mod tests {
                 Condition::matches("partition", "develop".to_string()),
             ]
         );
-        assert_eq!(preferred, None);
+        assert_eq!(boosts, []);
     }
 
     #[test]
     fn prefer_ranks_partition_without_filtering() {
         let (sections, partitions) = (strings(&["documentation"]), strings(&["develop", "deploy"]));
-        let (conditions, preferred) = scope(&sections, Partitions::Prefer(&partitions));
+        let (conditions, boosts) = scope(Scope::Only(&sections), Scope::Prefer(&partitions));
         assert_eq!(
             conditions,
             [Condition::matches("sections", "documentation".to_string())]
         );
         assert_eq!(
-            preferred,
-            Some(Condition::matches("partition", partitions.clone()))
+            boosts,
+            [(
+                Condition::matches("partition", partitions.clone()),
+                PARTITION_BOOST
+            )]
         );
     }
 
@@ -591,7 +608,7 @@ mod tests {
     fn prefer_moves_the_filter_into_the_candidates() {
         let search = get_search_query(vec![0.5, 0.5].into(), get_title_filter(), 10);
         let preferred = Condition::matches("partition", "develop".to_string());
-        let boosted = prefer(search.clone(), Some(&preferred));
+        let boosted = prefer(search.clone(), &[(preferred, PARTITION_BOOST)]);
 
         assert_eq!(boosted.collection_name, SITE_COLLECTION_NAME);
         assert_eq!(boosted.filter, None);
@@ -600,7 +617,41 @@ mod tests {
         assert_eq!(boosted.prefetch[0].filter, search.filter);
         assert_eq!(boosted.prefetch[0].query, search.query);
         assert_eq!(boosted.prefetch[0].limit, Some(BOOST_CANDIDATES));
-        assert_eq!(prefer(search.clone(), None), search);
+        assert_eq!(prefer(search.clone(), &[]), search);
+    }
+
+    #[test]
+    fn prefer_sections_ranks_both_without_filtering() {
+        let (sections, partitions) = (strings(&["course"]), strings(&["course"]));
+        let (conditions, boosts) = scope(Scope::Prefer(&sections), Scope::Prefer(&partitions));
+        assert_eq!(conditions, []);
+        assert_eq!(
+            boosts,
+            [
+                (
+                    Condition::matches("sections", "course".to_string()),
+                    SECTION_BOOST
+                ),
+                (
+                    Condition::matches("partition", "course".to_string()),
+                    PARTITION_BOOST
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_docs_pages_filter_on_section() {
+        let docs = strings(&["documentation"]);
+        assert_eq!(section_scope(&docs), Scope::Only(&docs));
+        for other in [
+            strings(&["blog"]),
+            strings(&["course"]),
+            strings(&["articles", "course", "documentation/search-design"]),
+            strings(&[]),
+        ] {
+            assert_eq!(section_scope(&other), Scope::Prefer(&other));
+        }
     }
 
     #[test]
