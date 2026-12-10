@@ -105,7 +105,12 @@ class Snippet(BaseModel):
 
     async def generate_description(self, client: AsyncOpenAI) -> None:
         response: Response | None = await retry_async(client.responses.create, 5)(
-            model="gpt-5-nano",
+            # Custom OpenAI-compatible endpoints can use their own model IDs.
+            model=(
+                "gpt-6-luna"
+                if str(client.base_url).rstrip("/") == "https://api.openai.com/v1"
+                else "gpt-5-nano"
+            ),
             input=PROMPT.format(
                 context_before=self.context.before,
                 context_after=self.context.after,
