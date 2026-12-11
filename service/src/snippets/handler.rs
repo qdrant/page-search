@@ -20,6 +20,9 @@ fn default_limit() -> u64 {
     3
 }
 
+/// Most snippets `/snippets/search` returns, whatever `limit` asks for.
+const MAX_LIMIT: u64 = 100;
+
 #[derive(Deserialize)]
 struct SnippetSearch {
     query: String,
@@ -268,6 +271,7 @@ pub async fn search_handler(
     } = query.into_inner();
     let accept = req.headers().get("accept").and_then(|v| v.to_str().ok());
     let fmt = resolve_format(format.as_deref(), accept);
+    let limit = limit.min(MAX_LIMIT);
 
     match search_snippets(qdrant.get_ref(), &q, Some(&language), limit)
         .await
