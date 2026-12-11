@@ -224,7 +224,10 @@ pub async fn search_sections(
 ) -> anyhow::Result<Option<SectionSearchResult>> {
     let clean_path = path.trim_matches('/');
     let conditions = build_conditions(clean_path, query, section);
-    let exact_limit = limit.unwrap_or_else(sections_exact_limit);
+    // A caller's limit is capped: the configured default is not.
+    let exact_limit = limit
+        .map(|limit| limit.min(u64::from(MAX_LISTED_SECTIONS)))
+        .unwrap_or_else(sections_exact_limit);
 
     match query {
         Some(q) => Ok(Some(
