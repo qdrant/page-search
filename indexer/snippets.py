@@ -105,7 +105,7 @@ class Snippet(BaseModel):
 
     async def generate_description(self, client: AsyncOpenAI) -> None:
         response: Response | None = await retry_async(client.responses.create, 5)(
-            model="gpt-5-nano",
+            model="gpt-6-luna",
             input=PROMPT.format(
                 context_before=self.context.before,
                 context_after=self.context.after,
