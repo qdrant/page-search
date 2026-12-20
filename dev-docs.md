@@ -14,6 +14,19 @@ collections. The service that answers searches is in `service`.
 They read `QDRANT_HOST`, `QDRANT_PORT` (6333 by default) and `QDRANT_API_KEY`
 from the environment or a `.env` file.
 
+## Tests
+
+The section-indexer regression tests run without a Qdrant server or model downloads:
+
+```
+python -m unittest discover -s tests -v
+```
+
+The indexer loads the embedding model and generates a sample vector before deleting
+the existing sections collection. A failure during this preflight leaves the existing
+index intact. Failures after deletion, such as crawling or upload errors, can still
+leave an incomplete index.
+
 ## Run
 
 ### Site
