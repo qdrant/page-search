@@ -1,0 +1,23 @@
+[project]
+name = "page-search-eval"
+version = "0.1.0"
+description = "Offline evaluation of the qdrant.tech search bar"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# For Python searchers that query Qdrant directly.
+qdrant = ["qdrant-client>=1.15", "fastembed>=0.9"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8", "ty"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
