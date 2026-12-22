@@ -1,0 +1,7 @@
+# Logged queries, labels, and run results: things people typed. Never commit them.
+data/
+results/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
