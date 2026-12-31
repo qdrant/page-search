@@ -235,7 +235,8 @@ pub fn similar_query(
 
     // Raise pages that share the source and the ancestors of the missing
     // path, the deepest ancestor most.
-    let shared = page_ancestors(path).split_off(1);
+    let ancestors = page_ancestors(path);
+    let shared = ancestors.get(1..).unwrap_or_default();
     let mut sum = vec![Expression::score()];
     for (depth, ancestor) in shared.iter().enumerate() {
         let weight = ANCESTOR_BOOST * (depth + 1) as f32 / shared.len() as f32;
@@ -650,6 +651,25 @@ mod tests {
             .prefetch
             .iter()
             .all(|p| p.filter == Some(readable())));
+    }
+
+    #[test]
+    fn handles_single_segment_and_empty_paths() {
+        for path in ["filtering", "/nonexistent/", "", "/"] {
+            let query = similar_query(path, &[], None, 5);
+            let Some(query::Variant::Formula(formula)) =
+                query.query.as_ref().and_then(|q| q.variant.as_ref())
+            else {
+                panic!("{query:?}")
+            };
+            let Some(expression::Variant::Sum(sum)) =
+                formula.expression.as_ref().and_then(|e| e.variant.as_ref())
+            else {
+                panic!("{formula:?}")
+            };
+            // $score and source boost, with no ancestor boosts.
+            assert_eq!(sum.sum.len(), 2, "path={path:?}");
+        }
     }
 
     #[test]
